@@ -12,11 +12,11 @@ spec:
       secretName: server.cyberiaonline.com
   routes:
     - conditions:
-        - prefix: /test
+        - prefix: /beneath-leviathan
       
       enableWebsockets: true
       services:
-        - name: dd-cyberia-mmo-server-test-production-traffic-service
-          port: 8081
+        - name: dd-cyberia-mmo-server-beneath-leviathan-development-tr-87af8434
+          port: 8083
           weight: 100
     

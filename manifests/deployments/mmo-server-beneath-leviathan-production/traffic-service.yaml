@@ -2,15 +2,15 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-cyberia-mmo-server-test-production-traffic-service
+  name: dd-cyberia-mmo-server-beneath-leviathan-production-tra-9909544e
   namespace: underpost-workloads
   labels:
     underpost.net/traffic-service: "true"
-    underpost.net/deploy-id: dd-cyberia-mmo-server-test-production
+    underpost.net/deploy-id: dd-cyberia-mmo-server-beneath-leviathan-production
 spec:
   type: ClusterIP
   selector:
-    app: dd-cyberia-mmo-server-test-production-blue
+    app: dd-cyberia-mmo-server-beneath-leviathan-production-blue
   ports:
     - name: 'tcp-8081'
       protocol: TCP

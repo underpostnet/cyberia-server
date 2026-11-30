@@ -2,24 +2,24 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: dd-cyberia-mmo-server-test-development-blue
+  name: dd-cyberia-mmo-server-beneath-leviathan-development-blue
   namespace: underpost-workloads
   labels:
-    app: dd-cyberia-mmo-server-test-development-blue
-    deploy-id: dd-cyberia-mmo-server-test-development
+    app: dd-cyberia-mmo-server-beneath-leviathan-development-blue
+    deploy-id: dd-cyberia-mmo-server-beneath-leviathan-development
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: dd-cyberia-mmo-server-test-development-blue
+      app: dd-cyberia-mmo-server-beneath-leviathan-development-blue
   template:
     metadata:
       labels:
-        app: dd-cyberia-mmo-server-test-development-blue
-        deploy-id: dd-cyberia-mmo-server-test-development
+        app: dd-cyberia-mmo-server-beneath-leviathan-development-blue
+        deploy-id: dd-cyberia-mmo-server-beneath-leviathan-development
     spec:
       containers:
-        - name: dd-cyberia-mmo-server-test-development-blue
+        - name: dd-cyberia-mmo-server-beneath-leviathan-development-blue
           image: underpost/cyberia-server:v4.5.0
           imagePullPolicy: Always
           envFrom:
@@ -29,7 +29,7 @@ spec:
             # applied by 'app apply'. Optional so a deployment predating that Secret still
             # starts; the in-pod 'app load' resolves the same overlay as a second path.
             - secretRef:
-                name: dd-cyberia-mmo-server-test-development-env
+                name: dd-cyberia-mmo-server-beneath-leviathan-development-env
                 optional: true
           ports:
             - containerPort: 8083
@@ -66,7 +66,7 @@ spec:
                   "command": [
                     "sh",
                     "-c",
-                    "underpost state set container-status dd-cyberia-mmo-server-test-development-initializing-deployment || true"
+                    "underpost state set container-status dd-cyberia-mmo-server-beneath-leviathan-development-initializing-deployment || true"
                   ]
                 }
               },
@@ -75,7 +75,7 @@ spec:
                   "command": [
                     "sh",
                     "-c",
-                    "underpost state set container-status dd-cyberia-mmo-server-test-development-stopping-deployment || true"
+                    "underpost state set container-status dd-cyberia-mmo-server-beneath-leviathan-development-stopping-deployment || true"
                   ]
                 }
               }
@@ -87,11 +87,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-cyberia-mmo-server-test-development-blue-service
+  name: dd-cyberia-mmo-server-beneath-leviathan-development-blue-service
   namespace: underpost-workloads
 spec:
   selector:
-    app: dd-cyberia-mmo-server-test-development-blue
+    app: dd-cyberia-mmo-server-beneath-leviathan-development-blue
   ports:
     - name: 'tcp-8083'
       protocol: TCP

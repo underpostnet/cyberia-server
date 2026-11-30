@@ -7,12 +7,12 @@ metadata:
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-cyberia-production
+    deploy-id: dd-cyberia-development
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-cyberia-production
+      name: dd-cyberia-development
       namespace: underpost-workloads
   hostnames:
     - server.cyberiaonline.com
@@ -20,13 +20,13 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /test/404
+            value: /beneath-leviathan/404
       filters:
         - type: URLRewrite
           urlRewrite:
             path:
               type: ReplacePrefixMatch
-              replacePrefixMatch: /server.cyberiaonline.com/test/status-pages/404
+              replacePrefixMatch: /server.cyberiaonline.com/beneath-leviathan/status-pages/404
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             set:
@@ -46,7 +46,7 @@ spec:
           urlRewrite:
             path:
               type: ReplaceFullPath
-              replaceFullPath: /server.cyberiaonline.com/test/status-pages/404/index.html
+              replaceFullPath: /server.cyberiaonline.com/beneath-leviathan/status-pages/404/index.html
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             set:
@@ -60,7 +60,7 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /test
+            value: /beneath-leviathan
       filters:
         - type: ResponseHeaderModifier
           responseHeaderModifier:
