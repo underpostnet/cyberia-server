@@ -384,7 +384,7 @@ func (s *GameServer) buildSnapshot(player *world.Session, mapState *world.MapSta
 		// every surfaced quest for the interact modal; the capability bits
 		// light only for actionable content.
 		row := SnapshotInteraction{ID: b, QuestCodes: s.BotQuestCodes(player, b, mapState)}
-		row.QuestTalkDialogCodes = s.PendingActionTalkDialogs(player, b, mapState, row.QuestCodes)
+		row.QuestTalkDialogCodes = s.PendingTalkDialogs(player, b, mapState, row.QuestCodes)
 		hasPendingTalk := false
 		for _, d := range row.QuestTalkDialogCodes {
 			if d != "" {

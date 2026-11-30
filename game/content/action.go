@@ -142,6 +142,7 @@ func protoToCraftItems(items []*pb.ActionCraftItem) []Stack {
 // Caller MUST hold s.mu.
 func (s *Content) BindActions(mapCodes []string, actions []*pb.CyberiaActionMessage) {
 	s.actionCache = make(map[world.EntityID]*CyberiaAction)
+	s.talkDialogs = make(map[questTalk]string)
 
 	mapSet := make(map[string]bool, len(mapCodes))
 	for _, c := range mapCodes {
@@ -166,10 +167,38 @@ func (s *Content) BindActions(mapCodes []string, actions []*pb.CyberiaActionMess
 			}
 			ms.Ag(id).ActionCode = action.Code
 			s.actionCache[id] = action
+			s.bindTalkDialogs(action, s.activeSkinOf(id, ms))
 			bound++
 		}
 	}
 	logx.Infof("[ActionContent] gRPC delivered %d actions; bound %d entities", len(actions), bound)
+}
+
+// questTalk names the talk of a quest with every NPC that wears one skin.
+type questTalk struct{ questCode, skin string }
+
+// bindTalkDialogs binds the quest talks of an action to the skin its bot wears,
+// so every bot that wears that skin gives them. Of two dialogues for one talk,
+// the first in code order wins.
+//
+// Caller MUST hold s.mu.
+func (s *Content) bindTalkDialogs(action *CyberiaAction, skin string) {
+	if skin == "" {
+		return
+	}
+	for _, qd := range action.QuestDialogueCodes {
+		if qd.DialogCode == "" {
+			continue
+		}
+		key := questTalk{qd.QuestCode, skin}
+		if bound, ok := s.talkDialogs[key]; ok && bound != qd.DialogCode {
+			logx.Warnf("[ActionContent] quest %s talks with %s through %s and %s", qd.QuestCode, skin, bound, qd.DialogCode)
+			if bound < qd.DialogCode {
+				continue
+			}
+		}
+		s.talkDialogs[key] = qd.DialogCode
+	}
 }
 
 // LogActionProviders prints every entity bound to a cyberia-action — map, action
@@ -291,17 +320,17 @@ func (s *Content) activeSkinLayer(id world.EntityID, ms *world.MapState) *world.
 // BotInteractionFlags builds the per-player interaction capability bitmask.
 // Both bits mean "something actionable for this player right now" — they drive
 // the overhead attention icons, so neither may light for mere presence of
-// interactions: the action bit when a pending action-talk-quest can be advanced
-// here (`hasPendingActionTalk`, from pendingActionTalkDialog — NOT merely a
-// bound action) or the entity is a live vendor (`hasShop`, a capability any
-// player can use on sight), the quest bit only for an actionable quest
+// interactions: the action bit when a quest talk can be advanced here
+// (`hasPendingTalk`, from PendingTalkDialogs — NOT merely a bound action) or
+// the entity is a live vendor (`hasShop`, a capability any player can use on
+// sight), the quest bit only for an actionable quest
 // (`hasActionableQuest`, from botHasActionableQuest — acceptable or advanceable,
 // never completed feedback). The full quest list still travels separately in
 // the bot block (botQuestCodes), so the interact modal keeps its Quest tab and
 // completed feedback without any icon.
-func (s *Content) BotInteractionFlags(hasActionableQuest, hasPendingActionTalk, hasUsableAction bool) uint8 {
+func (s *Content) BotInteractionFlags(hasActionableQuest, hasPendingTalk, hasUsableAction bool) uint8 {
 	var flags uint8
-	if hasPendingActionTalk || hasUsableAction {
+	if hasPendingTalk || hasUsableAction {
 		flags |= InteractionFlagAction
 	}
 	if hasActionableQuest {
@@ -310,38 +339,19 @@ func (s *Content) BotInteractionFlags(hasActionableQuest, hasPendingActionTalk, 
 	return flags
 }
 
-// PendingActionTalkDialogs returns, PARALLEL to questCodes, the dialogue code
-// this NPC's action maps for each quest the player can advance here right now:
-// entry i is non-empty when questCodes[i] is active, its current step has an
-// incomplete `talk` objective matching this bot's skin, and the action maps
-// that quest to a dialogue (questDialogueCodes). Every mapped quest gets its
-// own entry, so the client can surface one quest-talk button per objective.
-//
-// The parallel shape lets the client label each button from the quest metadata
-// it already fetches by code. craft/storage are reference-only; the shop
-// capability lives in shop.go.
+// PendingTalkDialogs returns, PARALLEL to questCodes, the quest talk this bot
+// gives the player now: entry i is the dialogue that advances questCodes[i]
+// here (pendingTalk), else "". The client shows one quest-talk button per
+// entry and labels it from the quest metadata it fetches by code.
 //
 // Caller MUST hold s.mu.
-func (s *Content) PendingActionTalkDialogs(player *world.Session, id world.EntityID, ms *world.MapState, questCodes []string) []string {
+func (s *Content) PendingTalkDialogs(player *world.Session, id world.EntityID, ms *world.MapState, questCodes []string) []string {
 	dialogs := make([]string, len(questCodes))
-	action := s.actionCache[id]
-	if action == nil || len(action.QuestDialogueCodes) == 0 {
-		return dialogs
-	}
 	skin := s.activeSkinOf(id, ms)
-	if skin == "" {
-		return dialogs
-	}
 	for i, code := range questCodes {
-		qp, ok := s.playerQuest(player, code)
-		if !ok || qp.Status != "active" {
-			continue
+		if qp, ok := s.playerQuest(player, code); ok {
+			dialogs[i] = s.pendingTalk(qp, skin)
 		}
-		stepIdx := firstIncompleteStepIndex(qp)
-		if stepIdx < 0 || !stepHasIncompleteTalk(&qp.Steps[stepIdx], skin) {
-			continue
-		}
-		dialogs[i] = questTalkDialogCode(action, code)
 	}
 	return dialogs
 }
@@ -389,9 +399,9 @@ func (s *Content) VisiblePlayer(viewer *world.Session, id world.EntityID) *world
 
 // HandleTalkDone advances the `talk` objectives for a dialogue the client read
 // to the end. The skin comes from botActiveSkin at apply time, which reads a
-// dead bot's pre-respawn skin and has no AOI test. When the NPC's action maps a
-// quest→dialogue, the dialogue code must match that mapping
-// (advanceTalkObjectives). It never grants a quest — that is quest_accept.
+// dead bot's pre-respawn skin and has no AOI test. Only the quest talk bound to
+// that skin advances a quest (advanceTalkObjectives). It never grants a quest —
+// that is quest_accept.
 //
 // Caller MUST hold s.mu.
 func (s *Content) HandleTalkDone(player *world.Session, cmd *world.InputCommand) {
@@ -399,8 +409,7 @@ func (s *Content) HandleTalkDone(player *world.Session, cmd *world.InputCommand)
 		return
 	}
 	var affected []QuestSnapshotEntry
-	s.advanceTalkObjectives(player, s.BotActiveSkin(cmd.EntityID), s.actionCache[cmd.EntityID],
-		cmd.DialogCode, &affected)
+	s.advanceTalkObjectives(player, s.BotActiveSkin(cmd.EntityID), cmd.DialogCode, &affected)
 	s.advanceCollectObjectives(player, &affected)
 	s.sendQuestUpdate(player, affected)
 }

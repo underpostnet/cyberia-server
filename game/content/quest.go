@@ -185,9 +185,8 @@ func (s *Content) BindQuests(mapCodes []string, quests []*pb.CyberiaQuestMessage
 // LogQuestProviders prints every quest the instance can offer — its source cell,
 // title, prerequisites, and per-objective summary — plus the skins of the
 // entities standing on that cell that surface it. A quest needs an entity at its
-// source cell to be accepted in-game; one with none is flagged. cyberia-quest and
-// cyberia-action are independent: collect/kill objectives need no action, while a
-// talk objective needs an interactable NPC (skin dialogue) at the talk target.
+// source cell to be accepted in-game, and a talk objective needs a quest talk
+// bound to its target skin; one without is flagged.
 func (s *Content) LogQuestProviders() {
 	if len(s.questDefs) == 0 {
 		logx.Infof("[QuestProviders] none (no quests delivered via gRPC)")
@@ -203,13 +202,12 @@ func (s *Content) LogQuestProviders() {
 		q := s.questDefs[code]
 		cell := world.CellKey{MapCode: q.SourceMapCode, CellX: q.SourceCellX, CellY: q.SourceCellY}
 		providers := s.providerSkinsAtCell(cell)
-		var objs []string
-		hasTalk := false
+		var objs, silent []string
 		for _, st := range q.Steps {
 			for _, o := range st.Objectives {
 				objs = append(objs, fmt.Sprintf("%s:%s x%d", o.Type, o.ItemID, o.Quantity))
-				if o.Type == "talk" {
-					hasTalk = true
+				if o.Type == "talk" && s.talkDialogs[questTalk{q.Code, o.ItemID}] == "" {
+					silent = append(silent, o.ItemID)
 				}
 			}
 		}
@@ -218,8 +216,9 @@ func (s *Content) LogQuestProviders() {
 			q.PrerequisiteCodes, objs, providers)
 		if len(providers) == 0 {
 			logx.Warnf("[QuestProviders]   quest=%s has NO entity on its source cell — it cannot be accepted in-game", q.Code)
-		} else if hasTalk {
-			logx.Debugf("[QuestProviders]   quest=%s has talk objective(s) — needs an interactable NPC (skin dialogue) at the talk target", q.Code)
+		}
+		if len(silent) > 0 {
+			logx.Warnf("[QuestProviders]   quest=%s binds no quest talk to %v — those talk objectives cannot complete", q.Code, silent)
 		}
 	}
 }
@@ -369,9 +368,9 @@ func (s *Content) questCompleted(player *world.Session, code string) bool {
 // BotQuestCodes returns, authoritatively, every quest code this NPC surfaces to
 // `player`: quests bound to its cell that are acceptable, active, or completed
 // (completed stay so the player gets feedback on return — the client renders
-// them as done, not re-acceptable), plus any active quest whose current step
-// needs a talk with this NPC's skin (a report-back NPC away from the source
-// cell). Locked quests (prerequisites unmet) are withheld. Cell-based, so a bot
+// them as done, not re-acceptable), plus any active quest this NPC's skin
+// advances now (pendingTalk: a report-back NPC away from the source cell).
+// Locked quests (prerequisites unmet) are withheld. Cell-based, so a bot
 // offers quests independently of any cyberia-action; the client fetches metadata
 // by code only when uncached. The non-empty result also drives the quest bit.
 //
@@ -392,18 +391,9 @@ func (s *Content) BotQuestCodes(player *world.Session, id world.EntityID, ms *wo
 		}
 	}
 	skin := s.activeSkinOf(id, ms)
-	if skin != "" {
-		for _, qp := range s.quests[player.ID] {
-			if qp.Status != "active" {
-				continue
-			}
-			stepIdx := firstIncompleteStepIndex(qp)
-			if stepIdx < 0 {
-				continue
-			}
-			if stepHasIncompleteTalk(&qp.Steps[stepIdx], skin) {
-				add(qp.QuestCode)
-			}
+	for _, qp := range s.quests[player.ID] {
+		if s.pendingTalk(qp, skin) != "" {
+			add(qp.QuestCode)
 		}
 	}
 	return codes
@@ -423,15 +413,8 @@ func (s *Content) BotHasActionableQuest(player *world.Session, id world.EntityID
 		}
 	}
 	skin := s.activeSkinOf(id, ms)
-	if skin == "" {
-		return false
-	}
 	for _, qp := range s.quests[player.ID] {
-		if qp.Status != "active" {
-			continue
-		}
-		stepIdx := firstIncompleteStepIndex(qp)
-		if stepIdx >= 0 && stepHasIncompleteTalk(&qp.Steps[stepIdx], skin) {
+		if s.pendingTalk(qp, skin) != "" {
 			return true
 		}
 	}
@@ -439,8 +422,7 @@ func (s *Content) BotHasActionableQuest(player *world.Session, id world.EntityID
 }
 
 // stepHasIncompleteTalk reports whether a step has an unmet `talk` objective
-// targeting `skin` — the shared predicate for "this NPC advances an active
-// talk-quest right now" (drives both the quest bit and the action-talk dialogue).
+// targeting `skin`.
 func stepHasIncompleteTalk(sp *QuestStepProgress, skin string) bool {
 	for i := range sp.Objectives {
 		op := &sp.Objectives[i]
@@ -541,77 +523,47 @@ func questComplete(qp *QuestProgress) bool {
 }
 
 // advanceTalkObjectives advances, across all the player's active quests, every
-// current-step `talk` objective that targets the NPC the player just spoke with
-// (matched by its active skin at talk_done). Matching on the skin — the NPC's
-// identity — rather than the client-supplied dialogCode makes validation
-// deterministic: it can't be stranded by the client sending a stale or
-// not-yet-resolved per-quest dialogCode, and it stays correct when one NPC line
-// serves several quests (Wason's intro and bounty report-back). It is also
-// independent of the provider's current alive/AOI state, since the skin was
-// captured while the modal was opening.
-//
-// Strict per-quest dialogue matching: when the NPC's action maps a specific
-// quest-talk dialogue for a quest (questDialogueCodes), only completing THAT
-// dialogue advances the quest's talk objective — finishing the default
-// greeting (or another quest's talk line) must not. When the action has no
-// mapping for the quest (a pure quest-giver, or a generic talk NPC), any
-// finished dialogue with this NPC advances it (skin match alone).
-//
-// On step/quest completion it delivers rewards. Returns true if it advanced.
+// current-step `talk` objective that targets the skin of the NPC the player
+// just spoke with, when the finished dialogue is the quest talk bound to that
+// skin (pendingTalk). The skin, not the NPC or its cell, identifies the target,
+// so every bot that wears it answers. A greeting or another quest's talk never
+// advances a quest. On step/quest completion it delivers rewards. Returns true
+// if it advanced.
 func (s *Content) advanceTalkObjectives(
 	player *world.Session,
 	talkedSkin string,
-	action *CyberiaAction,
 	completedDialogCode string,
 	affected *[]QuestSnapshotEntry,
 ) bool {
-	if talkedSkin == "" {
-		return false
-	}
 	advanced := false
 	for _, qp := range s.quests[player.ID] {
-		if qp.Status != "active" {
+		if dialog := s.pendingTalk(qp, talkedSkin); dialog == "" || dialog != completedDialogCode {
 			continue
 		}
-		// Enforce the action's quest→dialogue mapping when one exists.
-		if required := questTalkDialogCode(action, qp.QuestCode); required != "" &&
-			required != completedDialogCode {
-			continue
-		}
-		stepIdx := firstIncompleteStepIndex(qp)
-		if stepIdx < 0 {
-			continue
-		}
-		sp := &qp.Steps[stepIdx]
-		questAdvanced := false
+		sp := &qp.Steps[firstIncompleteStepIndex(qp)]
 		for oi := range sp.Objectives {
-			op := &sp.Objectives[oi]
-			if op.Type != "talk" || op.Current >= op.Required || op.ItemID != talkedSkin {
-				continue
+			if op := &sp.Objectives[oi]; op.Type == "talk" && op.ItemID == talkedSkin && op.Current < op.Required {
+				op.Current++
 			}
-			op.Current++
-			questAdvanced = true
 		}
-		if questAdvanced {
-			s.finalizeQuestProgress(player, qp, affected)
-			advanced = true
-		}
+		s.finalizeQuestProgress(player, qp, affected)
+		advanced = true
 	}
 	return advanced
 }
 
-// questTalkDialogCode returns the dialogue code the action maps for a quest's
-// talk objective, or "" when the action has no mapping for that quest.
-func questTalkDialogCode(action *CyberiaAction, questCode string) string {
-	if action == nil {
+// pendingTalk is the dialogue that advances an active quest with an NPC of
+// this skin now: the quest talk bound to the skin, when the current step has an
+// open talk objective for it. "" when no dialogue advances it there.
+func (s *Content) pendingTalk(qp *QuestProgress, skin string) string {
+	if qp.Status != "active" || skin == "" {
 		return ""
 	}
-	for _, qd := range action.QuestDialogueCodes {
-		if qd.QuestCode == questCode && qd.DialogCode != "" {
-			return qd.DialogCode
-		}
+	stepIdx := firstIncompleteStepIndex(qp)
+	if stepIdx < 0 || !stepHasIncompleteTalk(&qp.Steps[stepIdx], skin) {
+		return ""
 	}
-	return ""
+	return s.talkDialogs[questTalk{qp.QuestCode, skin}]
 }
 
 // finalizeQuestProgress records an advanced quest: consuming the collect items

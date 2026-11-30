@@ -15,6 +15,7 @@ type Content struct {
 	*world.World
 	progressionRules ProgressionRules
 	questsByCell     map[world.CellKey][]string // quest codes bound to each action cell
+	talkDialogs      map[questTalk]string       // the quest talk of each quest with each skin
 
 	// Caches (protected by olMu)
 	OlMu                 sync.RWMutex
