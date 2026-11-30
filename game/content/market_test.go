@@ -1,6 +1,7 @@
 package content
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -129,6 +130,53 @@ func TestAPolicyTerminalListsWhatThePolicyAllows(t *testing.T) {
 	s.HandleMarketList(player, listCmd(bot, 0, 1, "auction", 10))
 	if m := durability.effects[durability.only(t)].Market; m == nil || m.ItemID != "med-gel" || m.Mode != "auction" {
 		t.Fatalf("the policy terminal lists med-gel: %+v", m)
+	}
+}
+
+// lastView is the market view the player saw last.
+func lastView(t *testing.T, rec *recorder) marketPayload {
+	t.Helper()
+	view, ok := rec.msgs[len(rec.msgs)-1].value.(marketPayload)
+	if !ok {
+		t.Fatalf("the last message is no market view: %+v", rec.msgs[len(rec.msgs)-1])
+	}
+	return view
+}
+
+// A market view says what the terminal accepts and why each bag stack of the
+// viewer can or cannot be listed there, as a listing would decide it.
+func TestAMarketViewNamesWhatTheTerminalAcceptsAndWhyEachStackIsRefused(t *testing.T) {
+	s, player, bot, rec, _, _ := marketFixture(t)
+	s.ObjectLayerDataCache["med-gel"].Data.Item.Type = "consumable"
+	s.ObjectLayerDataCache["scrap"].Data.Item.Type = "resource"
+	showListing(s, player, bot, MarketListing{})
+	view := lastView(t, rec)
+	if len(view.Accepted) != 2 || view.Accepted[0] != (marketItem{"med-gel", "consumable"}) ||
+		view.Accepted[1] != (marketItem{"scrap", "resource"}) || view.AnyAllowed || len(view.Refused) != 0 {
+		t.Fatalf("a terminal of its items accepts them: %+v", view.marketEligibility)
+	}
+	want := []marketStack{{0, "med-gel", "consumable", ""}, {1, "scrap", "resource", RefusePolicy}}
+	if !slices.Equal(view.Stacks, want) {
+		t.Fatalf("med-gel lists, scrap is refused by its policy: %+v", view.Stacks)
+	}
+
+	s.actionCache[bot].Market.ItemIDs = []string{"scrap"}
+	showListing(s, player, bot, MarketListing{})
+	if stacks := lastView(t, rec).Stacks; stacks[0].Reason != RefuseNotOffered {
+		t.Fatalf("an item the terminal does not accept: %+v", stacks)
+	}
+
+	s.actionCache[bot].Market = ActionMarket{MarketCode: "bazaar", Selection: "policy", ListingModes: []string{"fixed"}}
+	s.economy.ItemDefaults.Market = true
+	(*s.InventoryLayers(player))[1].CID = "cid-old"
+	showListing(s, player, bot, MarketListing{})
+	view = lastView(t, rec)
+	if !view.AnyAllowed || len(view.Accepted) != 1 || view.Accepted[0].ItemID != "med-gel" ||
+		len(view.Refused) != 1 || view.Refused[0].ItemID != "scrap" {
+		t.Fatalf("a policy terminal accepts the rows that allow it and every other item: %+v", view.marketEligibility)
+	}
+	if view.Stacks[0].Reason != "" || view.Stacks[1].Reason != RefuseIncompatible {
+		t.Fatalf("a stack of another definition than the world binds is refused: %+v", view.Stacks)
 	}
 }
 

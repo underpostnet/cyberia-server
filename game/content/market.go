@@ -23,7 +23,9 @@
 //	market_open (client→server) — entityId, itemId, mode, after
 //	market (server→client)      — entityId, the terms of the market profile, the
 //	                              selection, itemIds and listingModes of the terminal,
-//	                              itemId, mode, after, listings, next, mine, claims
+//	                              what it accepts (accepted, anyAllowed, refused), each
+//	                              bag stack of the viewer with why it cannot be listed
+//	                              (stacks), itemId, mode, after, listings, next, mine, claims
 //	market_list                 — entityId, box, slot, quantity, mode, price, hours
 //	market_cancel, market_buy   — entityId, listingId
 //	market_bid                  — entityId, listingId, price
@@ -34,6 +36,7 @@
 package content
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -128,6 +131,32 @@ type marketSeen struct {
 	view  MarketView
 }
 
+// marketItem is an item a terminal names, with its item type.
+type marketItem struct {
+	ItemID string `json:"itemId"`
+	Type   string `json:"type"`
+}
+
+// marketStack is one bag stack of the viewer and why it cannot be listed at
+// the terminal: a refusal of listRefusal, "" when it can.
+type marketStack struct {
+	Slot   int    `json:"slot"`
+	ItemID string `json:"itemId"`
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+// marketEligibility is what a terminal accepts and what the viewer can list
+// there. A terminal of the selection "items" accepts its items; one of the
+// selection "policy" accepts the economy rows that allow a listing, and every
+// other item when the item defaults allow one (anyAllowed).
+type marketEligibility struct {
+	Accepted   []marketItem  `json:"accepted"`
+	AnyAllowed bool          `json:"anyAllowed"`
+	Refused    []marketItem  `json:"refused"`
+	Stacks     []marketStack `json:"stacks"`
+}
+
 // marketPayload is what a terminal shows: the terms of its market, what a
 // seller lists here, and a page of the market.
 type marketPayload struct {
@@ -139,6 +168,7 @@ type marketPayload struct {
 	ItemID       string   `json:"itemId"`
 	Mode         string   `json:"mode"`
 	After        string   `json:"after"`
+	marketEligibility
 	MarketView
 }
 
@@ -207,8 +237,38 @@ func (s *Content) ShowMarket(q MarketQuery, view MarketView, now time.Time) {
 	world.SendMessage(player, "market", marketPayload{
 		EntityID: q.Terminal, MarketProfile: profile, Selection: action.Market.Selection,
 		ItemIDs: action.Market.ItemIDs, ListingModes: profile.listingModes(action.Market),
-		ItemID: q.ItemID, Mode: q.Mode, After: q.After, MarketView: shown,
+		ItemID: q.ItemID, Mode: q.Mode, After: q.After,
+		marketEligibility: s.marketEligibility(player, action.Market), MarketView: shown,
 	})
+}
+
+// marketEligibility is what terminal accepts, and why each bag stack of the
+// player that takes a slot can or cannot be listed there.
+func (s *Content) marketEligibility(player *world.Session, terminal ActionMarket) marketEligibility {
+	item := func(itemID string) marketItem { return marketItem{ItemID: itemID, Type: s.ItemType(itemID)} }
+	out := marketEligibility{Accepted: []marketItem{}, Refused: []marketItem{}, Stacks: []marketStack{}}
+	if terminal.Selection == "policy" {
+		out.AnyAllowed = s.economy.ItemDefaults.Market
+		for _, itemID := range slices.Sorted(maps.Keys(s.economy.Items)) {
+			if s.economy.Items[itemID].Market {
+				out.Accepted = append(out.Accepted, item(itemID))
+			} else {
+				out.Refused = append(out.Refused, item(itemID))
+			}
+		}
+	} else {
+		for _, itemID := range terminal.ItemIDs {
+			out.Accepted = append(out.Accepted, item(itemID))
+		}
+	}
+	for _, layer := range *s.InventoryLayers(player) {
+		if layer.Slot < 0 || layer.Quantity < 1 || !s.takesSlot(layer.ItemID) {
+			continue
+		}
+		_, reason := s.itemListingRefusal(terminal, layer.ItemID, layer.CID)
+		out.Stacks = append(out.Stacks, marketStack{Slot: layer.Slot, ItemID: layer.ItemID, Type: s.ItemType(layer.ItemID), Reason: reason})
+	}
+	return out
 }
 
 // MarketUnavailable tells a player that its market view could not be read.
@@ -269,31 +329,43 @@ func (s *Content) startMarketOp(player *world.Session, code string, escrow Trans
 	}
 }
 
-// listRefusal is why a stack cannot be listed at a terminal, or "", with the
-// policy the stack runs under: the terminal offers the mode and the item, the
-// market takes new listings at this duration and price, and the item policy
-// allows a listing.
-func (s *Content) listRefusal(terminal ActionMarket, profile MarketProfile, stack Stack, held bool,
-	cmd *world.InputCommand) (ItemPolicy, string) {
-	in := cmd.Market
-	policy, policyReason := s.ItemPolicyOf(stack.ItemID, stack.CID)
+// itemListingRefusal is why a stack of itemID of definition cid can never be
+// listed at a terminal, or "", with the policy the stack runs under: it takes
+// a slot, the terminal accepts the item, and its policy allows a listing.
+func (s *Content) itemListingRefusal(terminal ActionMarket, itemID, cid string) (ItemPolicy, string) {
+	policy, policyReason := s.ItemPolicyOf(itemID, cid)
 	switch {
-	case !held || cmd.Move.Qty < 1 || !s.takesSlot(stack.ItemID) || s.DeadItemIDs[stack.ItemID]:
+	case !s.takesSlot(itemID) || s.DeadItemIDs[itemID]:
 		return policy, RefuseNoStack
-	case profile.Status != marketStatusActive:
-		return policy, RefuseMarketClosed
-	case !slices.Contains(profile.listingModes(terminal), in.Mode):
+	case terminal.Selection != "policy" && !slices.Contains(terminal.ItemIDs, itemID):
 		return policy, RefuseNotOffered
-	case terminal.Selection != "policy" && !slices.Contains(terminal.ItemIDs, stack.ItemID):
-		return policy, RefuseNotOffered
-	case !slices.Contains(profile.Hours, in.Hours) || in.Price < profile.PriceMin || in.Price > profile.PriceMax:
-		return policy, RefuseTerms
 	case policyReason != "":
 		return policy, policyReason
 	case !policy.Market:
 		return policy, RefusePolicy
 	}
 	return policy, ""
+}
+
+// listRefusal is why a stack cannot be listed at a terminal, or "", with the
+// policy the stack runs under: the stack holds the units, the item can be
+// listed there (itemListingRefusal), the terminal offers the mode, and the
+// market takes new listings at this duration and price.
+func (s *Content) listRefusal(terminal ActionMarket, profile MarketProfile, stack Stack, held bool,
+	cmd *world.InputCommand) (ItemPolicy, string) {
+	in := cmd.Market
+	policy, itemReason := s.itemListingRefusal(terminal, stack.ItemID, stack.CID)
+	switch {
+	case !held || cmd.Move.Qty < 1 || itemReason == RefuseNoStack:
+		return policy, RefuseNoStack
+	case profile.Status != marketStatusActive:
+		return policy, RefuseMarketClosed
+	case !slices.Contains(profile.listingModes(terminal), in.Mode) || itemReason == RefuseNotOffered:
+		return policy, RefuseNotOffered
+	case !slices.Contains(profile.Hours, in.Hours) || in.Price < profile.PriceMin || in.Price > profile.PriceMax:
+		return policy, RefuseTerms
+	}
+	return policy, itemReason
 }
 
 // HandleMarketList lists units of a bag or storage stack at a fixed price or
