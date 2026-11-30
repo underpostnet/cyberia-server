@@ -8,60 +8,34 @@ import (
 )
 
 // executeDoppelgangerSkill is the "doppelganger" skill handler. It spawns a
-// temporary, wandering clone of the caster, a player or a bot.
+// temporary combat clone of the caster, a player or a bot: it wears a snapshot
+// of the active skin and the active weapon of its caster (cloneLayers), takes
+// the aggro range of a bot caster or the world default, and fights the enemies
+// of its caster (updateClone). It expires after its lifetime, and leaves
+// nothing when it dies.
 func (s *Sim) executeDoppelgangerSkill(ctx SkillContext) {
-	casterStats := s.CalculateStats(ctx.CasterID, ctx.MapState)
-
-	casterID := ctx.CasterID
-	casterPos := ctx.MapState.Tf(casterID).Pos
-	casterDims := ctx.MapState.Tf(casterID).Size
-	casterLayers := ctx.MapState.Ap(casterID).Layers
-
-	botLifetime := content.SummonLifetime(s.doppelgangerLifetimeMs, casterStats)
-
-	// Find the caster's active skin layer. Fall back to the first active layer if no skin is found.
-	var doppelgangerLayers []world.ObjectLayerState
-	var fallbackLayer *world.ObjectLayerState
-	for i := range casterLayers {
-		layer := &casterLayers[i]
-		if !layer.Active {
-			continue
-		}
-		if fallbackLayer == nil {
-			fallbackLayer = layer
-		}
-		if itemData, ok := s.GetObjectLayerData(layer.ItemID); ok {
-			if itemData.Data.Item.Type == "skin" {
-				doppelgangerLayers = []world.ObjectLayerState{{
-					ItemID:   layer.ItemID,
-					Active:   true,
-					Quantity: 1,
-				}}
-				break
-			}
-		}
+	ms, casterID := ctx.MapState, ctx.CasterID
+	layers := s.cloneLayers(ms.Ap(casterID).Layers)
+	if len(layers) == 0 {
+		return
 	}
-	if len(doppelgangerLayers) == 0 && fallbackLayer != nil {
-		doppelgangerLayers = []world.ObjectLayerState{{
-			ItemID:   fallbackLayer.ItemID,
-			Active:   true,
-			Quantity: 1,
-		}}
+	aggroRange := s.botAggroRange
+	if ms.IsKind(casterID, world.EntityBot) && ms.Br(casterID).AggroRange > 0 {
+		aggroRange = ms.Br(casterID).AggroRange
 	}
-
-	doppelgangerBot := s.NewEntityID()
-	brain := &world.Brain{
+	casterPos := ms.Tf(casterID).Pos
+	clone := s.NewEntityID()
+	ms.AddBrain(clone, &world.Brain{
 		SpawnCenter: casterPos,
 		SpawnRadius: s.doppelgangerSpawnRadius,
-		ExpiresAt:   time.Now().Add(botLifetime),
-	}
-
-	ctx.MapState.AddBrain(doppelgangerBot, brain)
-	ctx.MapState.Spawn(doppelgangerBot, world.EntityData{Kind: world.EntityBot}, world.Transform{Pos: casterPos, Size: casterDims}, world.Appearance{Layers: doppelgangerLayers})
-	ctx.MapState.AddVitals(doppelgangerBot, world.Vitals{MaxLife: s.EntityBaseMaxLife, Life: s.EntityBaseMaxLife * s.doppelgangerInitialLifeFraction})
-	ctx.MapState.AddMotion(doppelgangerBot, world.Motion{})
-	ctx.MapState.AddAgent(doppelgangerBot, s.summonAgent(ctx.MapState, content.BehaviorPassive, casterID))
-	ctx.MapState.AddMortal(doppelgangerBot, &world.Mortal{})
-	s.ApplyResistanceStat(doppelgangerBot, ctx.MapState)
-	ctx.MapState.Vt(doppelgangerBot).Life = ctx.MapState.Vt(doppelgangerBot).MaxLife
+		AggroRange:  aggroRange,
+		ExpiresAt:   time.Now().Add(content.SummonLifetime(s.doppelgangerLifetimeMs, s.CalculateStats(casterID, ms))),
+	})
+	ms.Spawn(clone, world.EntityData{Kind: world.EntityBot}, world.Transform{Pos: casterPos, Size: ms.Tf(casterID).Size}, world.Appearance{Layers: layers})
+	ms.AddVitals(clone, world.Vitals{MaxLife: s.EntityBaseMaxLife, Life: s.EntityBaseMaxLife * s.doppelgangerInitialLifeFraction})
+	ms.AddMotion(clone, world.Motion{})
+	ms.AddAgent(clone, s.summonAgent(ms, content.BehaviorClone, casterID))
+	ms.AddMortal(clone, &world.Mortal{})
+	s.ApplyResistanceStat(clone, ms)
+	ms.Vt(clone).Life = ms.Vt(clone).MaxLife
 }

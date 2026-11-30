@@ -99,8 +99,8 @@ func PlayerStatusIcon(p *world.Session, v *world.Vitals) uint8 {
 // Priority chain:
 //  1. Skill/coin bot  → StatusNone (no overhead icon for projectiles)
 //  2. Dead/respawning → StatusDead
-//  3. Hostile         → StatusHostile
-//  4. Default         → StatusPassive
+//  3. Hostile, or the clone of a bot → StatusHostile
+//  4. Default, the clone of a player included → StatusPassive
 func BotStatusIcon(a *world.Agent, v *world.Vitals) uint8 {
 	if a.Behavior == BehaviorSkill || a.Behavior == BehaviorCoin || a.Behavior == BehaviorDrop {
 		return StatusNone
@@ -108,7 +108,7 @@ func BotStatusIcon(a *world.Agent, v *world.Vitals) uint8 {
 	if v.Ghost() {
 		return StatusDead
 	}
-	if a.Behavior == BehaviorHostile {
+	if a.Behavior == BehaviorHostile || (a.Behavior == BehaviorClone && a.OwnerID == 0) {
 		return StatusHostile
 	}
 	return StatusPassive

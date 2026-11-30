@@ -61,7 +61,7 @@ func summon(s *Sim, ms *world.MapState, id, caster world.EntityID, at world.Vec2
 	ms.Spawn(id, world.EntityData{Kind: world.EntityBot}, world.Transform{Pos: at, Size: world.Vec2{X: 1, Y: 1}}, world.Appearance{})
 	ms.AddVitals(id, world.Vitals{MaxLife: 100, Life: 100})
 	ms.AddMotion(id, world.Motion{})
-	ms.AddAgent(id, s.summonAgent(ms, content.BehaviorPassive, caster))
+	ms.AddAgent(id, s.summonAgent(ms, content.BehaviorClone, caster))
 	ms.AddMortal(id, &world.Mortal{})
 }
 

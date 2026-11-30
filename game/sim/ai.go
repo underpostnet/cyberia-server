@@ -102,122 +102,45 @@ func (s *Sim) updateBots(mapState *world.MapState) {
 		}
 		// --- END PROVIDER BEHAVIOR ---
 
-		// Hostile logic: check for nearest player in aggro range
-		if mapState.Ag(id).Behavior == content.BehaviorHostile {
-			var nearestID world.EntityID
-			nearestDist := math.MaxFloat64
-			var nearestPlayer *world.Session
-			for p := range s.PlayersOn(mapState) {
-				// Don't target dead/ghost players
-				if mapState.Vt(p.ID).Life <= 0 || mapState.Vt(p.ID).Ghost() {
-					continue
-				}
-
-				dx := mapState.Tf(p.ID).Pos.X - mapState.Tf(id).Pos.X
-				dy := mapState.Tf(p.ID).Pos.Y - mapState.Tf(id).Pos.Y
-				dist := math.Sqrt(dx*dx + dy*dy)
-				if dist < nearestDist {
-					nearestDist = dist
-					nearestID = p.ID
-					nearestPlayer = p
-				}
-			}
-			if nearestPlayer != nil && nearestDist <= bot.AggroRange {
-				// Always face the player when in aggro range.
-				// This makes the bot appear to be "aiming", especially when idle.
-				// If the bot is walking, this direction will be updated by updateBotPosition
-				// to follow the path, which is the desired behavior.
-				dirX := mapState.Tf(nearestPlayer.ID).Pos.X - mapState.Tf(id).Pos.X
-				dirY := mapState.Tf(nearestPlayer.ID).Pos.Y - mapState.Tf(id).Pos.Y
-				if dirX != 0 || dirY != 0 {
-					mapState.Mo(id).Direction = directionFromVector(dirX, dirY)
-				}
-
-				// Hostile bots that are idle (not moving) attempt a skill.
+		// Hostile: face and pursue the nearest enemy in aggro range and cast at it;
+		// with none, wander like a passive bot. Only a permanent bot casts.
+		switch mapState.Ag(id).Behavior {
+		case content.BehaviorHostile:
+			if target := s.hostileTarget(mapState, id); target != 0 {
+				face(mapState, id, target)
 				if mapState.Mo(id).Mode == world.IDLE && bot.ExpiresAt.IsZero() {
-					s.castBotSkill(id, mapState, mapState.Tf(nearestPlayer.ID).Pos)
+					s.castBotSkill(id, mapState, mapState.Tf(target).Pos)
 				}
-
-				// Pursue the player: recompute path if newly acquired or player moved cell
-				playerCell := world.Cell{X: int(math.Round(mapState.Tf(nearestPlayer.ID).Pos.X)), Y: int(math.Round(mapState.Tf(nearestPlayer.ID).Pos.Y))}
-				needRepath := bot.CurrentTargetPlayer != nearestID || bot.LastPursuitTargetPos != playerCell
-				if needRepath {
-					start := world.Cell{X: int(math.Round(mapState.Tf(id).Pos.X)), Y: int(math.Round(mapState.Tf(id).Pos.Y))}
-					target, err := mapState.Pathfinder().FindClosestWalkablePoint(playerCell, mapState.Tf(id).Size)
-					if err == nil {
-						if p, err2 := mapState.Pathfinder().Astar(start, target, mapState.Tf(id).Size); err2 == nil && len(p) > 0 {
-							bot.Path = p
-							bot.TargetPos = target
-							mapState.Mo(id).Mode = world.WALKING
-							bot.CurrentTargetPlayer = nearestID
-							bot.LastPursuitTargetPos = playerCell
-
-							// Trigger probabilistic regen on acquiring a target.
-							s.handleProbabilisticRegen(id, mapState)
-
-							// Skill activation for permanent bots acquiring a player target
-							if bot.ExpiresAt.IsZero() {
-								s.castBotSkill(id, mapState, mapState.Tf(nearestPlayer.ID).Pos)
-							}
-						}
+				if s.pursue(mapState, id, target) {
+					s.handleProbabilisticRegen(id, mapState)
+					if bot.ExpiresAt.IsZero() {
+						s.castBotSkill(id, mapState, mapState.Tf(target).Pos)
 					}
 				}
 			} else {
-				// No player in range: clear pursuit (if any) and ensure wandering behavior
-				if bot.CurrentTargetPlayer != 0 {
-					bot.CurrentTargetPlayer = 0
-					bot.LastPursuitTargetPos = world.Cell{X: -1, Y: -1}
-				}
-
-				// IMPORTANT CHANGE: When not pursuing, hostile bots behave like passive bots:
-				// - if they have no current walking path, generate a new random wander target within spawn radius.
-				if mapState.Mo(id).Mode != world.WALKING || len(bot.Path) == 0 {
-					target := s.randomPointWithinRadius(mapState, bot.SpawnCenter, bot.SpawnRadius, mapState.Tf(id).Size)
-					if target.X >= 0 {
-						if pth, err := mapState.Pathfinder().Astar(world.Cell{X: int(math.Round(mapState.Tf(id).Pos.X)), Y: int(math.Round(mapState.Tf(id).Pos.Y))}, target, mapState.Tf(id).Size); err == nil && len(pth) > 0 {
-							bot.Path = pth
-							bot.TargetPos = target
-							mapState.Mo(id).Mode = world.WALKING
-
-							// Trigger probabilistic regen on wander.
-							s.handleProbabilisticRegen(id, mapState)
-
-							// Skill activation for permanent bots taking a wander "action"
-							if bot.ExpiresAt.IsZero() {
-								s.castBotSkill(id, mapState, world.Vec2{X: float64(target.X), Y: float64(target.Y)})
-							}
-						} else {
-							// if we can't path to a target, remain idle until next tick tries again
-							if len(bot.Path) == 0 {
-								mapState.Mo(id).Mode = world.IDLE
-							}
-						}
-					}
-				}
+				release(bot)
+				s.wanderActing(mapState, id)
 			}
-		} else {
-			// Passive: if no path, create wandering path
-			if len(bot.Path) == 0 || mapState.Mo(id).Mode != world.WALKING {
-				target := s.randomPointWithinRadius(mapState, bot.SpawnCenter, bot.SpawnRadius, mapState.Tf(id).Size)
-				if target.X >= 0 {
-					if pth, err := mapState.Pathfinder().Astar(world.Cell{X: int(math.Round(mapState.Tf(id).Pos.X)), Y: int(math.Round(mapState.Tf(id).Pos.Y))}, target, mapState.Tf(id).Size); err == nil && len(pth) > 0 {
-						bot.Path = pth
-						bot.TargetPos = target
-						mapState.Mo(id).Mode = world.WALKING
-
-						// Trigger probabilistic regen on wander.
-						s.handleProbabilisticRegen(id, mapState)
-
-						// Skill activation for permanent bots taking a wander "action"
-						if bot.ExpiresAt.IsZero() {
-							s.castBotSkill(id, mapState, world.Vec2{X: float64(target.X), Y: float64(target.Y)})
-						}
-					}
-				}
-			}
+		case content.BehaviorClone:
+			s.updateClone(mapState, id)
+		default:
+			s.wanderActing(mapState, id)
 		}
 		// Move bot along its path
 		s.updateBotPosition(id, mapState, botStats)
+	}
+}
+
+// wanderActing wanders a bot; a new path is an action: it rolls the regen, and
+// a permanent bot casts toward the cell it walks to.
+func (s *Sim) wanderActing(mapState *world.MapState, id world.EntityID) {
+	cell, moved := s.wander(mapState, id)
+	if !moved {
+		return
+	}
+	s.handleProbabilisticRegen(id, mapState)
+	if mapState.Br(id).ExpiresAt.IsZero() {
+		s.castBotSkill(id, mapState, world.Vec2{X: float64(cell.X), Y: float64(cell.Y)})
 	}
 }
 

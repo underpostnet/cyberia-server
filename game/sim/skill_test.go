@@ -137,7 +137,7 @@ func TestOneActivationRunsOnlyTheSkillItNames(t *testing.T) {
 	if result := s.ActivateSkill(player.ID, ms, "echo", facing, time.Now()); result.Outcome != SkillCast || !result.Accepted() {
 		t.Fatalf("result = %+v, want an accepted cast", result)
 	}
-	if got := summons(ms, player.ID); got[content.BehaviorPassive] != 1 || got[content.BehaviorSkill] != 0 {
+	if got := summons(ms, player.ID); got[content.BehaviorClone] != 1 || got[content.BehaviorSkill] != 0 {
 		t.Fatalf("summons = %v, want the double alone", got)
 	}
 	if *count != 1 {

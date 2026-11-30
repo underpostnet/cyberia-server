@@ -10,9 +10,12 @@ import (
 
 // handleSkillCollisions manages collisions for 'skill' behavior bots (projectiles).
 // It checks for intersections with players and other bots, applies damage,
-// and handles death, removing the projectile upon impact.
+// and handles death, removing the projectile upon impact. A projectile never
+// hits its own side (sameSide), and its damage counts for its summoner. A
+// clone that falls leaves nothing: no drop, coin, experience or quest credit.
 func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 	projectilesToDelete := []world.EntityID{}
+	fallenClones := []world.EntityID{}
 
 	for projectileID := range mapState.OfKind(world.EntityBot) {
 		if mapState.Ag(projectileID).Behavior != content.BehaviorSkill {
@@ -23,6 +26,7 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 		if projectileStats.Effect <= 0 {
 			continue // No damage to deal.
 		}
+		summoner := s.summonerOf(mapState, projectileID)
 
 		var isColliding bool
 
@@ -35,17 +39,16 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 			if player.Frozen {
 				continue
 			}
-			// Projectiles should not damage their caster.
-			if player.ID == mapState.Ag(projectileID).CasterID || s.friendlyHit(mapState, projectileID, player.ID) {
+			if s.sameSide(mapState, projectileID, player.ID) || s.friendlyHit(mapState, projectileID, player.ID) {
 				continue
 			}
 			if world.CheckAABBCollision(mapState.Tf(projectileID).Pos, mapState.Tf(projectileID).Size, mapState.Tf(player.ID).Pos, mapState.Tf(player.ID).Size) {
 				mapState.Vt(player.ID).Life -= projectileStats.Effect
-				// Attribute damage for the loot race — player and bot casters both
+				// Attribute damage for the loot race — player and bot summoners both
 				// count, so a bot-only kill still drops the victim's coins and the
 				// contributing bots can collect. Recorded before the death handler
 				// consumes the ledger.
-				content.RecordDamage(&mapState.Mt(player.ID).DamageLedger, mapState, mapState.Ag(projectileID).CasterID, projectileStats.Effect)
+				content.RecordDamage(&mapState.Mt(player.ID).DamageLedger, mapState, summoner, projectileStats.Effect)
 				if mapState.Vt(player.ID).Life <= 0 {
 					mapState.Vt(player.ID).Life = 0
 					s.handlePlayerDeath(player, mapState)
@@ -69,8 +72,8 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 
 		// Check collision with other bots
 		for otherBotID := range mapState.OfKind(world.EntityBot) {
-			if projectileID == otherBotID || mapState.Ag(otherBotID).Behavior == content.BehaviorSkill || mapState.Vt(otherBotID).Ghost() {
-				continue // Don't collide with self, other projectiles, or dead bots.
+			if projectileID == otherBotID || mapState.Ag(otherBotID).Behavior == content.BehaviorSkill || mapState.Vt(otherBotID).Ghost() || mapState.Vt(otherBotID).Life <= 0 {
+				continue // Don't collide with self, other projectiles, dead bots, or a clone that fell this pass.
 			}
 			// Inert loot tokens are non-combat: projectiles pass through them.
 			if content.BehaviorIsInert(mapState.Ag(otherBotID).Behavior) {
@@ -80,14 +83,13 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 			if content.BehaviorIsImmortal(mapState.Ag(otherBotID).Behavior) {
 				continue
 			}
-			// Projectiles should not damage their caster.
-			if otherBotID == mapState.Ag(projectileID).CasterID || s.friendlyHit(mapState, projectileID, otherBotID) {
+			if s.sameSide(mapState, projectileID, otherBotID) || s.friendlyHit(mapState, projectileID, otherBotID) {
 				continue
 			}
 			if world.CheckAABBCollision(mapState.Tf(projectileID).Pos, mapState.Tf(projectileID).Size, mapState.Tf(otherBotID).Pos, mapState.Tf(otherBotID).Size) {
 				mapState.Vt(otherBotID).Life -= projectileStats.Effect
-				// Attribute damage to the firing player or bot for the loot race.
-				content.RecordDamage(&mapState.Mt(otherBotID).DamageLedger, mapState, mapState.Ag(projectileID).CasterID, projectileStats.Effect)
+				// Attribute damage to the summoner of the projectile for the loot race.
+				content.RecordDamage(&mapState.Mt(otherBotID).DamageLedger, mapState, summoner, projectileStats.Effect)
 				// FCT: bot amounts are public — the same red "-N" for every AOI
 				// viewer, including the killing (one-shot) blow.
 				if dmg := int(projectileStats.Effect + 0.5); dmg > 0 {
@@ -95,13 +97,16 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 						mapState.Tf(otherBotID).Pos.X+mapState.Tf(otherBotID).Size.X*0.5,
 						mapState.Tf(otherBotID).Pos.Y+mapState.Tf(otherBotID).Size.Y*0.5, dmg)
 				}
-				if mapState.Vt(otherBotID).Life <= 0 {
+				if mapState.Vt(otherBotID).Life <= 0 && mapState.Ag(otherBotID).Behavior == content.BehaviorClone {
+					mapState.Vt(otherBotID).Life = 0
+					fallenClones = append(fallenClones, otherBotID)
+				} else if mapState.Vt(otherBotID).Life <= 0 {
 					mapState.Vt(otherBotID).Life = 0
 					// Capture the victim's skin before death deactivates its
 					// layers — quest `kill` objectives match on it.
 					killedSkin := s.BotActiveSkin(otherBotID)
 					s.handleBotDeath(otherBotID, mapState)
-					if killer := s.PlayerOn(mapState, mapState.Ag(projectileID).CasterID); killer != nil {
+					if killer := s.PlayerOn(mapState, summoner); killer != nil {
 						s.AdvancePlayerQuestsOnKill(killer, killedSkin)
 					}
 				}
@@ -142,6 +147,9 @@ func (s *Sim) handleSkillCollisions(mapState *world.MapState) {
 	for _, id := range projectilesToDelete {
 		s.Despawn(mapState, id)
 	}
+	for _, id := range fallenClones {
+		s.Despawn(mapState, id)
+	}
 }
 
 // hitStatic lands a projectile hit on a static mortal entity — a resource or a
@@ -154,7 +162,7 @@ func (s *Sim) hitStatic(mapState *world.MapState, projectile world.EntityID, eff
 		return false
 	}
 	v.Life -= effect
-	content.RecordDamage(&mapState.Mt(id).DamageLedger, mapState, mapState.Ag(projectile).CasterID, effect)
+	content.RecordDamage(&mapState.Mt(id).DamageLedger, mapState, s.summonerOf(mapState, projectile), effect)
 	if v.Life <= 0 {
 		v.Life = 0
 		die()

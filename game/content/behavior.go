@@ -14,6 +14,9 @@ const (
 	BehaviorProviderStatic = "provider-static"
 	BehaviorSkill          = "skill"
 	BehaviorCoin           = "coin"
+	// BehaviorClone marks a doppelganger: a temporary combat clone that fights
+	// the enemies of its caster (see skill_doppelganger.go). Runtime-assigned only.
+	BehaviorClone = "clone"
 	// BehaviorDrop marks a transient collectible token scattered on the grid by
 	// a bot death (see loot.go). Drops never move, never aggro, deal no damage,
 	// and are removed on collection or lifetime expiry. Runtime-assigned only.
@@ -36,9 +39,15 @@ func BehaviorIsInert(b string) bool {
 }
 
 // BehaviorCollectsLoot reports whether a bot with behavior b may collect a loot token: a combat
-// bot, never a projectile, a coin, a token or an immortal provider.
+// bot, never a projectile, a coin, a clone, a token or an immortal provider.
 func BehaviorCollectsLoot(b string) bool {
-	return b != BehaviorSkill && b != BehaviorCoin && !BehaviorIsInert(b) && !BehaviorIsImmortal(b)
+	return b != BehaviorSkill && b != BehaviorCoin && b != BehaviorClone && !BehaviorIsInert(b) && !BehaviorIsImmortal(b)
+}
+
+// BehaviorIsSummon reports whether a bot with behavior b exists for its caster: a projectile or a
+// clone. Its damage counts for the caster behind it.
+func BehaviorIsSummon(b string) bool {
+	return b == BehaviorSkill || b == BehaviorClone
 }
 
 // BehaviorIsProvider reports whether b is a mission/action giver — immortal and
