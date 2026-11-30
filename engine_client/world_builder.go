@@ -107,6 +107,14 @@ func (wb *WorldBuilder) LoadAll(ctx context.Context) error {
 	return nil
 }
 
+// Version is the version of the world the server runs: the version of the
+// last full load it applied, "" before the first one.
+func (wb *WorldBuilder) Version() string {
+	wb.mu.Lock()
+	defer wb.mu.Unlock()
+	return wb.lastInstanceVersion
+}
+
 // ReleaseID is the content release the engine served the last full load
 // from, "" for the workspace.
 func (wb *WorldBuilder) ReleaseID() string {

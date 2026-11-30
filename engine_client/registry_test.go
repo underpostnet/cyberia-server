@@ -3,6 +3,7 @@ package engine_client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -101,5 +102,117 @@ func TestARegistryWithoutPublicURLOrKeyStaysOffTheList(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if n := len(recorder.snapshot()); n != 0 {
 		t.Fatalf("reports = %d, want 0", n)
+	}
+}
+
+// reloadingEngine is the engine registry route that asks one reload of the process until a report
+// names it as run.
+type reloadingEngine struct {
+	registryRecorder
+	request ReloadRequest
+}
+
+func (e *reloadingEngine) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	var report Report
+	json.NewDecoder(req.Body).Decode(&report)
+	e.mu.Lock()
+	e.reports = append(e.reports, report)
+	answer := map[string]any{"status": "success", "data": map[string]any{"reload": nil}}
+	if report.Reloaded == nil || report.Reloaded.ID != e.request.ID {
+		answer["data"] = map[string]any{"reload": e.request}
+	}
+	e.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(answer)
+}
+
+// waitFor polls the reports until one holds, or fails the test.
+func waitFor(t *testing.T, recorder *registryRecorder, holds func(Report) bool) Report {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, report := range recorder.snapshot() {
+			if holds(report) {
+				return report
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no report holds; reports = %+v", recorder.snapshot())
+	return Report{}
+}
+
+func TestARegistryRunsEachReloadRequestOnceAndReportsTheWorldItLoaded(t *testing.T) {
+	engine := &reloadingEngine{request: ReloadRequest{ID: "publication-1:1", Mode: "full"}}
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	var mu sync.Mutex
+	version, runs := "v1", 0
+	registry := NewRegistry(server.URL, "key-1", Report{ServerID: "pod-a", URL: "https://server.example.com", InstanceCode: "test"})
+	registry.FollowWorld(func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return version
+	})
+	registry.OnReload(func(ctx context.Context, mode string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		runs++
+		if mode != "full" {
+			t.Errorf("mode = %q, want full", mode)
+		}
+		version = "v2"
+		return nil
+	})
+	registry.Start()
+	defer registry.Drain(context.Background())
+
+	first := waitFor(t, &engine.registryRecorder, func(Report) bool { return true })
+	if first.WorldVersion != "v1" || first.Reloaded != nil {
+		t.Fatalf("the first report names the world it loaded and no reload: %+v", first)
+	}
+	after := waitFor(t, &engine.registryRecorder, func(report Report) bool { return report.Reloaded != nil })
+	if after.WorldVersion != "v2" || !after.Reloaded.OK || after.Reloaded.ID != "publication-1:1" {
+		t.Fatalf("the report after the reload names the new world and the request it ran: %+v", after)
+	}
+	if after.Seq <= first.Seq {
+		t.Fatalf("the report after the reload carries a higher sequence: %+v", after)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if runs != 1 {
+		t.Fatalf("runs = %d: a request runs once", runs)
+	}
+}
+
+func TestARegistryReportsAFailedReloadAndRetriesABusyOne(t *testing.T) {
+	engine := &reloadingEngine{request: ReloadRequest{ID: "publication-1:2", Mode: "full"}}
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	var mu sync.Mutex
+	calls := 0
+	registry := NewRegistry(server.URL, "key-1", Report{ServerID: "pod-b", URL: "https://server.example.com", InstanceCode: "test"})
+	registry.OnReload(func(ctx context.Context, mode string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return ErrReloadBusy
+		}
+		return errors.New("engine unreachable")
+	})
+	registry.Start()
+	defer registry.Drain(context.Background())
+
+	if first := waitFor(t, &engine.registryRecorder, func(Report) bool { return true }); first.Reloaded != nil {
+		t.Fatalf("a busy reload reports nothing: %+v", first)
+	}
+	registry.handle(&engine.request)
+	failed := waitFor(t, &engine.registryRecorder, func(report Report) bool { return report.Reloaded != nil })
+	if failed.Reloaded.OK || failed.Reloaded.Message != "engine unreachable" || failed.Reloaded.ID != "publication-1:2" {
+		t.Fatalf("a failed reload reports its error under the request id: %+v", failed.Reloaded)
 	}
 }

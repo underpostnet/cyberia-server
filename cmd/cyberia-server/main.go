@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"io"
 	"net"
@@ -284,6 +285,16 @@ func main() {
 		Build:        build,
 	})
 	registry.FollowRelease(wb.ReleaseID)
+	registry.FollowWorld(wb.Version)
+	registry.OnReload(func(ctx context.Context, mode string) error {
+		ctx, cancel := context.WithTimeout(ctx, hotreload.LoopTimeout)
+		defer cancel()
+		_, err := hotReload.RunRequested(ctx, hotreload.Mode(mode))
+		if errors.Is(err, hotreload.ErrBusy) {
+			return engine_client.ErrReloadBusy
+		}
+		return err
+	})
 	registry.Start()
 
 	// SIGTERM drains: no new session, the registry stops offering this process,

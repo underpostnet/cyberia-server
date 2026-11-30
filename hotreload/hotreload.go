@@ -4,6 +4,7 @@
 //	loop.go — passive polling on ENGINE_GRPC_RELOAD_INTERVAL_SEC.
 //	grpc.go — on-demand control service on its own port. Preferred trigger.
 //	rest.go — POST /api/v1/hot-reload. Fallback when gRPC is unreachable.
+//	RunRequested — a reload the engine asks of this process in a registry answer.
 //
 // It owns no transport or rebuild logic of its own: the Engine fetches and the
 // world rebuild live in engine_client (WorldBuilder), reached through the
@@ -119,6 +120,13 @@ func (s *Service) Trigger(ctx context.Context, key string, mode Mode, instanceCo
 		return Result{}, errors.New("instance code mismatch: this server serves " + s.instanceCode)
 	}
 	return s.run(ctx, mode, "trigger")
+}
+
+// RunRequested runs a reload the engine asked of this process through the
+// registry. The registry answer is already internal, so it carries no key;
+// it shares the single-flight core and answers ErrBusy while a reload runs.
+func (s *Service) RunRequested(ctx context.Context, mode Mode) (Result, error) {
+	return s.run(ctx, mode, "registry")
 }
 
 // run executes one reload. Single-flight: concurrent rebuilds would race on
